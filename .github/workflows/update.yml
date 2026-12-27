@@ -46,6 +46,29 @@ jobs:
         with:
           ref: ${{ github.ref_name }}
 
+      # Uploading through a browser can lose the folders and leave every file in one list. This puts them back.
+      - name: Put the files in their folders
+        run: |
+          put() {
+            folder=$1; shift; mkdir -p "$folder"
+            for f in "$@"; do if [ -f "$f" ]; then git mv -f "$f" "$folder/$f"; fi; done
+          }
+          put nba __init__.py __main__.py data.py features.py impact.py injuries.py latenews.py market.py model.py pbp.py predict.py site.py
+          put nba/history games.parquet makes.parquet stints.parquet
+          put site index.html
+          put site/fonts archivo.woff2 LICENSE.txt
+          # Never overwrite the saved picks and results.
+          for f in picks.json replays.json late_news.json; do
+            if [ -f "$f" ] && [ -f "store/$f" ]; then git rm -q "$f"; else put store "$f"; fi
+          done
+          if [ -f download ]; then git mv -f download .gitignore; fi
+          git rm -q --ignore-unmatch update.yml
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit --quiet -m 'Put the files in their folders'
+          git pull --quiet --rebase && git push --quiet
+
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
