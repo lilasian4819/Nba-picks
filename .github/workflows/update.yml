@@ -1,0 +1,124 @@
+name: Update picks
+
+on:
+  schedule:
+    # Times are UTC. The NBA puts out a new injury report every 15 minutes, so check just after each one
+    # while games are coming up (10 am to midnight in New York).
+    - cron: '3,18,33,48 15-23 * * *'
+    - cron: '3,18,33,48 0-4 * * *'
+    # Last night's scores reach the archive at about 12:30, then tomorrow's games come up.
+    - cron: '40 6,9,12,13,14 * * *'
+  workflow_dispatch:
+    inputs:
+      out:
+        description: 'Ruled out. Type names with commas between them, or paste a tweet'
+        type: string
+      back:
+        description: 'Cleared to play. Same again'
+        type: string
+      clear:
+        description: 'Forget the late news I added earlier'
+        type: boolean
+        default: false
+  push:
+    paths: ['nba/**', 'site/**', 'requirements-github.txt', '.github/workflows/update.yml']
+
+permissions:
+  contents: write     # save picks and results
+  pages: write        # put the site online
+  id-token: write
+
+# One run at a time, in order, so late news is never lost to another run.
+concurrency:
+  group: update-picks
+  queue: max
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Get the newest files
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }}
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Install packages
+        run: |
+          pip install --quiet uv
+          uv pip install --quiet --system -r requirements-github.txt
+
+      - name: Bring back saved game data
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: data
+          key: nba-data-newest
+          restore-keys: nba-data-
+
+      - name: Check injuries and update the picks
+        id: picks
+        env:
+          OUT: ${{ inputs.out }}
+          BACK: ${{ inputs.back }}
+          CLEAR: ${{ inputs.clear }}
+        run: |
+          args=()
+          if [ "$CLEAR" = "true" ]; then args+=(--clear); fi
+          python -m nba site --out="$OUT" --in="$BACK" "${args[@]}"
+
+      - name: Save game data for next time
+        if: ${{ !endsWith(steps.cache.outputs.cache-matched-key, hashFiles('data/versions.json')) }}
+        uses: actions/cache/save@v6
+        with:
+          path: data
+          key: nba-data-${{ hashFiles('data/versions.json') }}
+
+      - name: Save picks and results
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add store
+          if git diff --cached --quiet; then echo 'Nothing new to save.'; exit 0; fi
+          git commit --quiet -m "Update picks ($(TZ=America/New_York date '+%d %b %-I:%M %p') ET)"
+          for try in 1 2 3; do
+            git pull --quiet --rebase && git push --quiet && exit 0
+            sleep 5
+          done
+          exit 1
+
+      - name: Check that GitHub Pages is switched on
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>/dev/null)" = "workflow" ]; then
+            echo 'on=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::warning title=One step left::Open Settings, then Pages, and set Source to GitHub Actions. Then come back to Actions, open Update picks and press Run workflow.'
+          fi
+
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.pages.outputs.on == 'true'
+        with:
+          path: site
+
+      - name: Put the site online
+        id: deploy
+        if: steps.pages.outputs.on == 'true'
+        uses: actions/deploy-pages@v5
+
+      - name: Late news that needs another look
+        if: steps.picks.outputs.problems != ''
+        env:
+          PROBLEMS: ${{ steps.picks.outputs.problems }}
+        run: |
+          echo "::error title=Late news that needs another look::$PROBLEMS"
+          exit 1
