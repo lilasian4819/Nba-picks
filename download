@@ -1,0 +1,4 @@
+data/
+site/data.json
+__pycache__/
+backtest_predictions.csv
